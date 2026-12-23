@@ -1,0 +1,7 @@
+*.ko
+*.o
+*.cmd
+*.mod*
+out/
+build/
+*.tar.gz

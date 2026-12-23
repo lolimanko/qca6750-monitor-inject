@@ -1,0 +1,6 @@
+#!/system/bin/sh
+# mon-off — return to normal wifi. On this chip a live monitor vdev cannot be
+# torn down cleanly (driver-stop hangs), so a reboot is the safe way back to STA.
+echo "[mon-off] rebooting to restore normal wifi..."
+sync
+reboot

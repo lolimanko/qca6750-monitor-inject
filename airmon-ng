@@ -1,0 +1,34 @@
+#!/bin/sh
+# airmon-ng shim for the internal qca6750.
+# On this full-MAC chip, `iw set type monitor` only flips the label (fake
+# monitor: Ethernet link-type, 0 capture). The REAL monitor is con_mode=4,
+# which `mon` sets up. This shim maps the familiar airmon-ng commands to it.
+MON="$(command -v mon || echo /usr/local/bin/mon)"
+MONOFF="$(command -v mon-off || echo /usr/local/bin/mon-off)"
+cmd="$1"
+
+case "$cmd" in
+  start)
+    echo "airmon-ng: enabling real monitor on the internal chip (con_mode=4)..."
+    sh "$MON"
+    echo "airmon-ng: monitor interface is  wlan0  (not wlan0mon)."
+    ;;
+  stop)
+    echo "airmon-ng: this chip can't leave monitor cleanly; rebooting to restore STA."
+    sh "$MONOFF"
+    ;;
+  check)
+    # 'airmon-ng check [kill]' — do NOT kill the wifi framework: that destroys
+    # the con_mode=4 monitor and forces a reboot. No-op here on purpose.
+    echo "airmon-ng (qca6750 shim): skipping process-kill (unsafe on this chip)."
+    ;;
+  ""|--help|-h)
+    echo "airmon-ng (qca6750 shim)"
+    echo "  airmon-ng start wlan0   -> enter real monitor (con_mode=4)"
+    echo "  airmon-ng stop  wlan0   -> reboot back to normal wifi"
+    ;;
+  *)
+    echo "airmon-ng (qca6750 shim): '$cmd' not handled. Use: start | stop | check"
+    ;;
+esac
+exit 0

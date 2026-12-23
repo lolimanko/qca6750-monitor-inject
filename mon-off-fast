@@ -1,0 +1,19 @@
+#!/system/bin/sh
+# mon-off-fast — return to normal wifi WITHOUT a full reboot.
+# Run on the ANDROID side (adb shell su -c 'sh /data/local/tmp/mon-off-fast'),
+# NOT inside the Kali chroot (needs Android's `svc`).
+echo "[mon-off-fast] quiescing monitor..."
+ip link set wlan0 down 2>/dev/null
+sleep 1
+rmmod qca_cld3_qca6750 2>/dev/null
+rmmod mac80211        2>/dev/null
+rmmod cfg80211        2>/dev/null
+sleep 1
+echo "[mon-off-fast] asking Android to reload wifi (stock driver + HAL)..."
+svc wifi disable 2>/dev/null
+sleep 2
+svc wifi enable  2>/dev/null
+sleep 4
+echo "[mon-off-fast] done. Interfaces now:"
+iw dev 2>/dev/null | grep -E "Interface|type"
+echo "[mon-off-fast] If wifi won't connect / looks wrong, just reboot."

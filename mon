@@ -1,0 +1,43 @@
+#!/system/bin/sh
+# mon — put the internal qca6750 wifi into MONITOR + injection mode.
+# Run as root. Safe from normal (STA) wifi. If already monitor, just reports.
+# Rate limiter is left OFF by default: mon-xmit (the real fix) makes the
+# worker/WMI inject path stable at full speed, so no throttling is needed.
+# The knobs stay available if a future case ever needs them:
+#   echo <ms>  > /sys/module/qca_cld3_qca6750/parameters/inj_pace_ms
+#   echo <pps> > /sys/module/qca_cld3_qca6750/parameters/inj_rate_pps
+TMP=/data/local/tmp
+
+if iw dev 2>/dev/null | grep -q "type monitor"; then
+  echo "[mon] already in monitor mode:"
+  iw dev 2>/dev/null | grep -E "Interface|addr|type|channel"
+  exit 0
+fi
+
+for f in cfg80211.ko qca_cld3_qca6750.ko; do
+  [ -f "$TMP/$f" ] || { echo "[mon] missing $TMP/$f"; exit 1; }
+done
+
+echo "[mon] switching to monitor..."
+setenforce 0 2>/dev/null
+echo $TMP/fw > /sys/module/firmware_class/parameters/path 2>/dev/null
+rmmod qca_cld3_qca6750 2>/dev/null
+rmmod mac80211        2>/dev/null
+rmmod cfg80211        2>/dev/null
+insmod $TMP/cfg80211.ko 2>/dev/null
+insmod $TMP/qca_cld3_qca6750.ko con_mode=4
+sleep 3
+ip link set wlan0 up 2>/dev/null
+iw dev wlan0 set channel 1 2>/dev/null
+
+# rate limiter off = full speed (proven stable after mon-xmit fix)
+echo 0 > /sys/module/qca_cld3_qca6750/parameters/inj_pace_ms  2>/dev/null
+echo 0 > /sys/module/qca_cld3_qca6750/parameters/inj_rate_pps 2>/dev/null
+
+if iw dev 2>/dev/null | grep -q "type monitor"; then
+  echo "[mon] OK — wlan0 is monitor (ch1), injection full-speed. Ready for wifite."
+  echo "[mon] change channel: iw dev wlan0 set channel <N>"
+else
+  echo "[mon] FAILED — no monitor interface. Last dmesg:"
+  dmesg | tail -15
+fi
