@@ -17,7 +17,7 @@ single missing TX handler (see *Root cause* below).
 |---|---|
 | Device | Xiaomi **peridot** (POCO F6 / Redmi Turbo 3), SoC **SM8635** |
 | Wi-Fi | internal **`qca_cld3_qca6750`** (QCA6750, kaanapali generation) over `icnss2` |
-| Kernel | Theettam GKI `msm-6.1` (vermagic `6.1.176-android14-11-...`) |
+| Kernel | **`Theettam-dev-NoRoot-peridot-6.1.176-android14-11-ga3b9c44908dd-ab13320413`** (GKI `msm-6.1`); prebuilt `.ko` is vermagic-locked to this exact build |
 | Root | KernelSU |
 | WLAN source | qcacld-3.0 @ CodeLinaro tag `WLAN.LA.2.0.r3-11300-kaanapali.0` |
 | Driver form | out-of-tree **DLKM**, built as **global monitor** (`con_mode=4`) |
@@ -140,7 +140,6 @@ detects an existing monitor and skips the swap.
 | `mon` | root (adb or chroot) | One command → real monitor (con_mode=4), ch1, throttle off. State-aware. |
 | `monitor-up.sh` | root | Full post-boot bring-up (same logic as `mon`, verbose). |
 | `mon-off` | root | Reboot back to normal Wi-Fi (the guaranteed-clean way). |
-| `mon-off-fast` | **Android side** (adb) | No-reboot return: down → rmmod → `svc wifi enable` reloads stock driver. Flaky; reboot if Wi-Fi misbehaves. |
 | `airmon-ng` | chroot PATH | Shim: `airmon-ng start wlan0` → `mon` (real monitor, not the fake `iw` label). `stop` → `mon-off`. |
 | `inj-stress.sh` | root | Hammer injection N s at current params; find the firmware rate ceiling. |
 
@@ -181,8 +180,10 @@ destroys the `con_mode=4` monitor interface; recovery needs a reboot.
   on purpose. Use `mon` / `con_mode=4` instead; it is the *real* monitor.
 - **The crash was never about rate.** Full-speed injection is stable; the rate
   limiter was fixing a symptom (the NULL-deref) that `mon-xmit` actually fixes.
-- A `qca6750` monitor **cannot be torn down cleanly** at runtime (driver-stop
-  hangs) — reboot is the reliable way out of monitor.
+- A `qca6750` monitor **cannot be torn down at runtime at all** — `ip link down`
+  + `rmmod` (even after quiescing) hard-reboots the SoC. There is **no no-reboot
+  way out of monitor**; `mon-off` (reboot) is the only safe return to STA. (A
+  `mon-off-fast` reload path was tried and removed — it just crash-reboots.)
 - Hard reboots here are true SoC resets: no pstore/ramoops, so `dmesg` loses the
   tail before a crash. Debugging used file-persistent tracing + strace instead.
 
@@ -200,7 +201,7 @@ set-throttle-default-off.sh   bake rate-limiter defaults to off
 apply-deauth-param.sh         optional inj_deauth sysfs (targeted deauth, direct-enqueue)
 build-qca6750-monitor.sh      the monitor build line
 monitor-up.sh                 full post-boot monitor bring-up
-mon / mon-off / mon-off-fast  enter / leave monitor
+mon / mon-off                 enter / leave monitor
 airmon-ng                     airmon-ng shim -> mon
 inj-stress.sh                 injection rate stress test
 ```
