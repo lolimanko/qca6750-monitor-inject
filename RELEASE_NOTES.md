@@ -17,9 +17,12 @@ Verify before installing:
 adb shell su -c 'uname -r'   # must contain 6.1.176-android14-11-ga3b9c44908dd-ab13320413
 ```
 
-Get the kernel from Theettam's own distribution (it is not redistributed here).
-Any other kernel version → `insmod` fails with "exec format error" / vermagic
-mismatch → **build from source instead** (see repo).
+The required kernel is attached to this release
+(`Theettam-dev-NoRoot-peridot-...-ab13320413.zip`) for convenience — the kernel
+itself is **built by Theettam**, all credit to them; it is bundled here only so
+same-device users have a one-stop install. Flash it, then add your own root
+(e.g. KernelSU). Any other kernel version → `insmod` fails with "exec format
+error" / vermagic mismatch → **build from source instead** (see repo).
 
 ## What's in this release
 
@@ -27,7 +30,8 @@ mismatch → **build from source instead** (see repo).
 |---|---|
 | `qca_cld3_qca6750.ko` | Patched WLAN driver (monitor + injection), built for the Theettam peridot kernel |
 | `cfg80211.ko` | Matching cfg80211 for that kernel (ABI) |
-| `qca6750-monitor-tools.tar.gz` | Scripts (`mon`, `mon-off`, `mon-off-fast`, `monitor-up.sh`, `airmon-ng`, `inj-stress.sh`), `setup-device.sh`, and README |
+| `qca6750-monitor-tools.tar.gz` | Scripts (`mon`, `mon-off`, `monitor-up.sh`, `airmon-ng`, `inj-stress.sh`), `setup-device.sh`, and README |
+| `Theettam-dev-NoRoot-peridot-...-ab13320413.zip` | The required kernel (built by **Theettam**; bundled for convenience). Flash this if you are not already on it. |
 
 ## Install (device on the same kernel)
 
