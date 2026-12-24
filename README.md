@@ -139,7 +139,7 @@ detects an existing monitor and skips the swap.
 |---|---|---|
 | `mon` | root (adb or chroot) | One command → real monitor (con_mode=4), ch1, throttle off. State-aware. |
 | `monitor-up.sh` | root | Full post-boot bring-up (same logic as `mon`, verbose). |
-| `mon-off` | root | Reboot back to normal Wi-Fi (the guaranteed-clean way). |
+| `mon-off` | root | Return to normal STA Wi-Fi **without rebooting** (`con_mode=0` in place + explicit connect). See [MONITOR-EXIT.md](MONITOR-EXIT.md). |
 | `airmon-ng` | chroot PATH | Shim: `airmon-ng start wlan0` → `mon` (real monitor, not the fake `iw` label). `stop` → `mon-off`. |
 | `inj-stress.sh` | root | Hammer injection N s at current params; find the firmware rate ceiling. |
 
@@ -159,7 +159,7 @@ iw dev wlan0 set channel <N>         # tune to the AP's channel
 # native wifite — target one AP (avoids wifite deauthing many APs at once)
 wifite -i wlan0 --channel <N> --bssid <AP_BSSID> --no-wps   # NO --kill
 
-mon-off                              # reboot back to normal wifi
+mon-off                              # back to normal wifi, no reboot (edit SSID/pass first)
 ```
 
 **Don't use `wifite --kill`**: it kills the Android Wi-Fi framework, which
@@ -180,10 +180,19 @@ destroys the `con_mode=4` monitor interface; recovery needs a reboot.
   on purpose. Use `mon` / `con_mode=4` instead; it is the *real* monitor.
 - **The crash was never about rate.** Full-speed injection is stable; the rate
   limiter was fixing a symptom (the NULL-deref) that `mon-xmit` actually fixes.
-- A `qca6750` monitor **cannot be torn down at runtime at all** — `ip link down`
-  + `rmmod` (even after quiescing) hard-reboots the SoC. There is **no no-reboot
-  way out of monitor**; `mon-off` (reboot) is the only safe return to STA. (A
-  `mon-off-fast` reload path was tried and removed — it just crash-reboots.)
+- A `qca6750` monitor **cannot be `rmmod`'d at runtime** — `ip link down` +
+  `rmmod` (even after quiescing) hard-reboots the SoC, because the WCN subsystem
+  can't finish the teardown. (A `mon-off-fast` *reload* path was tried and
+  removed — it just crash-reboots.)
+- **But there IS a no-reboot way out: don't unload, switch `con_mode` back to
+  `0` in place.** `echo 0 > /sys/module/qca_cld3_qca6750/parameters/con_mode`
+  triggers `__hdd_driver_mode_change()`, which does a *warm idle* restart
+  (`pld_idle_shutdown`/`pld_idle_restart`) and re-opens STA adapters — no
+  subsystem power-down, no reboot. This is what `mon-off` now does. Caveat:
+  framework **auto-join** is unreliable after the switch (closed vendor Wi-Fi
+  HAL desyncs), so `mon-off` connects **explicitly** with `cmd wifi
+  connect-network`. Full write-up + everything that was ruled out:
+  [MONITOR-EXIT.md](MONITOR-EXIT.md).
 - Hard reboots here are true SoC resets: no pstore/ramoops, so `dmesg` loses the
   tail before a crash. Debugging used file-persistent tracing + strace instead.
 
@@ -201,7 +210,8 @@ set-throttle-default-off.sh   bake rate-limiter defaults to off
 apply-deauth-param.sh         optional inj_deauth sysfs (targeted deauth, direct-enqueue)
 build-qca6750-monitor.sh      the monitor build line
 monitor-up.sh                 full post-boot monitor bring-up
-mon / mon-off                 enter / leave monitor
+mon / mon-off                 enter monitor / leave monitor (no reboot)
+MONITOR-EXIT.md               clean no-reboot exit: how it works + autojoin known-limitation
 airmon-ng                     airmon-ng shim -> mon
 inj-stress.sh                 injection rate stress test
 ```

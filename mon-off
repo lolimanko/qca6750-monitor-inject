@@ -1,6 +1,26 @@
 #!/system/bin/sh
-# mon-off — return to normal wifi. On this chip a live monitor vdev cannot be
-# torn down cleanly (driver-stop hangs), so a reboot is the safe way back to STA.
-echo "[mon-off] rebooting to restore normal wifi..."
-sync
-reboot
+# mon-off — return to normal STA wifi WITHOUT rebooting.
+#
+# The trick: DON'T rmmod from monitor (that hard-reboots the SoC). Instead flip
+# con_mode back to 0 *in place* — __hdd_driver_mode_change() does a warm idle
+# restart and re-opens STA adapters, no subsystem power-down, no reboot. Then
+# force the framework on and connect explicitly.
+#
+# Fill in your network below. Keep this file root-only; the password stays
+# on-device, never leaves the phone. If you'd rather not store a password here
+# (or wifi gets stuck after lots of toggling), `reboot` is the simple fallback.
+# See MONITOR-EXIT.md for the full story and the autojoin known-limitation.
+
+SSID="YourSSID"
+SEC="wpa2"            # open | owe | wpa2 | wpa3 | wep
+PASS="YourWifiPassword"
+M=qca_cld3_qca6750
+
+setenforce 0 2>/dev/null
+echo 0 > /sys/module/$M/parameters/con_mode      # leave monitor in place (NO rmmod, NO reboot)
+sleep 8
+cmd wifi set-wifi-enabled enabled                # strong enable — `svc wifi enable` is a no-op here
+sleep 4
+cmd wifi connect-network "$SSID" "$SEC" "$PASS"  # explicit connect; reliable, survives screen-off
+sleep 8
+cmd wifi status | grep -iE "Wifi is|connected to"
