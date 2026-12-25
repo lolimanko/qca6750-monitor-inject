@@ -88,6 +88,28 @@ spike**, **`rate_pps` = average admit rate**. `inj_fire` bypasses the bucket (on
 `pace_ms` applies to it). Verified stable with throttles off: `inj_fire` ~41k
 frames, and `aireplay -0 0` + `airodump` concurrent for 1 min, no crash.
 
+### Channel hopping (hcxdumptool) — the cts2s fix
+
+Fixed-channel capture/inject is solid with `apply-mon-xmit.sh`. In-driver
+**channel hopping** (`hcxdumptool -c 1a,2a,…`) used to reboot the SoC with
+`virtual_channel.c:wlan_virtual_chan_send_cts2s:1054`. Root cause: the hidden
+injection **helper STA vdev being torn down/recreated** on each hop makes the
+single-channel FW emit a CTS2S for the passive monitor context → assert. Fix:
+**pin the helper** (create once, never retune it; per-frame `mgmt_params.chanfreq`
+carries the TX channel) and do the monitor hop as a fresh **START** instead of a
+CSA restart. Full write-up and the patch chain: **[HOPPING-CTS2S.md](HOPPING-CTS2S.md)**.
+
+| Script | File touched | What it does | Essential? |
+|---|---|---|---|
+| **`apply-inject-pin-helper.sh`** | `wma_frame_inject.c`, `wlan_hdd_cfg80211.c` | **The fix:** helper vdev created once and never torn down on channel change; TX channel via per-frame `chanfreq`. | **YES for hopping** |
+| **`apply-inject-retune-start.sh`** | `wlan_hdd_cfg80211.c` | Monitor hop = PE deinit→create→**START**, not in-place CSA restart (which also CTS2S's). | **YES for hopping** |
+| `apply-inject-chanlock.sh` | `wma_frame_inject.c`, `wlan_hdd_cfg80211.c` | Atomic gate serializing monitor switch vs helper op. | Supporting |
+| `apply-inject-drop-before-switch.sh`, `apply-inject-teardown-order.sh` | `wlan_hdd_cfg80211.c` | Investigative dead-ends; kept only so the fix anchors match. Inert after pin-helper. | Diagnostic |
+
+Apply order on top of `apply-inject.sh` + `apply-mon-xmit.sh`: chanlock →
+drop-before-switch → retune-start → teardown-order → pin-helper. See
+[HOPPING-CTS2S.md](HOPPING-CTS2S.md) for why.
+
 ---
 
 ## Build
