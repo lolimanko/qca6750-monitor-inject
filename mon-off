@@ -1,26 +1,57 @@
 #!/system/bin/sh
-# mon-off — return to normal STA wifi WITHOUT rebooting.
+# mon-off — exit MONITOR -> password-less auto-reconnect to the saved Wi-Fi.
+# No full device reboot, no module reload (so no cfg80211-ABI panic), no password.
+# Kernel, driver and all monitor/injection state are preserved; only the Android
+# framework (UI/apps) restarts (~40s).
 #
-# The trick: DON'T rmmod from monitor (that hard-reboots the SoC). Instead flip
-# con_mode back to 0 *in place* — __hdd_driver_mode_change() does a warm idle
-# restart and re-opens STA adapters, no subsystem power-down, no reboot. Then
-# force the framework on and connect explicitly.
+# Why each step (all are required; dropping any one leaves Wi-Fi dead):
 #
-# Fill in your network below. Keep this file root-only; the password stays
-# on-device, never leaves the phone. If you'd rather not store a password here
-# (or wifi gets stuck after lots of toggling), `reboot` is the simple fallback.
-# See MONITOR-EXIT.md for the full story and the autojoin known-limitation.
+#   1) con_mode 4->0 : warm-restart out of monitor back to STA mode. Our driver
+#        build re-applies the regulatory country in the mode-change hook so the
+#        6GHz channel list is rebuilt -- warm-restart otherwise leaves reg reset
+#        (no 6GHz) and wificond's 6GHz-aware scan is rejected (ENOENT).
+#
+#   2) /dev/wlan = "1", mode 666 : WIFI_DRIVER_STATE_CTRL_PARAM. The vendor Wi-Fi
+#        HAL reads this node to decide "is the driver loaded?" and WRITES it to
+#        load/unload. It exists at boot but warm-restart doesn't recreate it, so
+#        the HAL's IWifi.start() fails ("Failed to access driver state control
+#        param" -> code 9). It MUST be world-writable (666): the HAL runs as
+#        hal_wifi_default, not root, and a 644 node gives "Permission denied"
+#        -> "no chip info found".
+#
+#   3) stop; start : restart the Android framework. The nl80211 socket wificond
+#        uses (embedded in system_server on this ROM) desyncs across the
+#        warm-restart and can no longer enumerate wlan0
+#        (NL80211_CMD_GET_INTERFACE returns nothing though `iw dev` sees wlan0).
+#        A framework restart rebuilds that socket.
+#
+#   4) re-ensure /dev/wlan + set-wifi-enabled : the monitor session often leaves
+#        Wi-Fi disabled in settings, so force it back on after the framework is up.
+#
+# Run as root:  su -c 'sh /data/local/tmp/mon-off'
+# NOTE: adbd survives the framework restart, so this script keeps running through it.
 
-SSID="YourSSID"
-SEC="wpa2"            # open | owe | wpa2 | wpa3 | wep
-PASS="YourWifiPassword"
 M=qca_cld3_qca6750
-
 setenforce 0 2>/dev/null
-echo 0 > /sys/module/$M/parameters/con_mode      # leave monitor in place (NO rmmod, NO reboot)
+
+# 1) leave monitor (survivable warm-restart; driver re-applies regulatory)
+echo 0 > /sys/module/$M/parameters/con_mode
 sleep 8
-cmd wifi set-wifi-enabled enabled                # strong enable — `svc wifi enable` is a no-op here
-sleep 4
-cmd wifi connect-network "$SSID" "$SEC" "$PASS"  # explicit connect; reliable, survives screen-off
-sleep 8
+
+# 2) recreate the HAL's driver-state control node, world-writable
+echo 1 > /dev/wlan
+chmod 666 /dev/wlan
+
+# 3) rebuild system_server's stale nl80211 socket via a framework restart
+echo "[mon-off] restarting framework (UI blanks ~40s, then Wi-Fi reconnects)..."
+stop
+sleep 3
+start
+
+# 4) wait for the framework, re-ensure the node, force Wi-Fi on
+sleep 45
+echo 1 > /dev/wlan
+chmod 666 /dev/wlan
+cmd wifi set-wifi-enabled enabled
+sleep 10
 cmd wifi status | grep -iE "Wifi is|connected to"

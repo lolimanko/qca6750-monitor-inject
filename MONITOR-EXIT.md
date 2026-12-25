@@ -3,18 +3,25 @@
 This driver runs the internal **qca6750** (POCO F6 / Redmi Turbo 3, SM8635) in
 `con_mode=4` (global monitor) with packet injection, so `wifite`/`aireplay`
 work on the built-in chip. This document is about getting **in and out of
-monitor mode without rebooting**, and the limits we hit.
+monitor mode without rebooting** — and, now, getting **password-less
+auto-join** back on exit.
 
 ## TL;DR
 
 ```
 mon        # enter monitor + injection  (wifite works)
-mon-off    # return to normal STA Wi-Fi, NO reboot
+mon-off    # return to normal STA Wi-Fi, NO full reboot, NO password
 ```
 
-- Enter monitor: load our driver `con_mode=4` (3-module swap), as `mon` does.
-- Exit monitor: **`echo 0 > con_mode` in place** (never `rmmod` from monitor),
-  then force the framework on and connect.
+`mon-off` now restores the saved network **by auto-join, with no password in
+the script**. It does three driver/HAL fixes plus one framework restart. The
+kernel, the driver and all monitor state stay up; only the Android UI restarts
+(~40 s). No `rmmod`, no device reboot.
+
+> Requires the driver built with the **reg-reapply** patch: apply
+> `apply-reg-reapply.sh` to the qcacld source before building (like the other
+> `apply-*.sh` overlays, then run `build-qca6750-monitor.sh`). Without it,
+> step 1 below is missing and 6 GHz-capable scans fail.
 
 ## Why you must NOT rmmod from monitor
 
@@ -23,82 +30,137 @@ in a way the WCN subsystem can't finish, and the SoC hard-resets (full reboot)
 ~2 s after `Driver De-initialized`. Observed every time; `pstore`/ramdump stay
 empty (watchdog-style reset).
 
-The safe exit is a **mode switch, not an unload**:
+The safe way out of monitor is a **mode switch, not an unload**:
 
 ```
 echo 0 > /sys/module/qca_cld3_qca6750/parameters/con_mode
 ```
 
-`__hdd_driver_mode_change()` does an *idle* (warm) restart of the modules and
-re-opens STA adapters — no subsystem power-down, no reboot. If you ever do need
-to `rmmod` (e.g. to swap the .ko), switch to `con_mode=0` first and rmmod from
-STA; that is safe. `rmmod` is nondeterministic from a freshly-switched state,
-so avoid it in scripts.
+`__hdd_driver_mode_change()` does an *idle* (warm) restart and re-opens STA
+adapters — no subsystem power-down, no reboot. If you ever must `rmmod` (to swap
+the .ko), switch to `con_mode=0` **first** and rmmod from STA; that is safe.
 
-## The four things that actually matter on exit
+## The exit, and why each step is needed
 
-1. **Leave monitor with `echo 0 > con_mode`, never `rmmod`.** (reboot otherwise)
-2. **`svc wifi enable` does NOT work here — use `cmd wifi set-wifi-enabled
-   enabled`.** This single wrong command caused most of the dead ends.
-3. **Set the country** (optional but helps 5 GHz): `cmd wifi force-country-code
-   enabled <CC>`. `iw reg get` still shows `00` because qcacld is self-managed;
-   the real regdom is set in wpa_supplicant.
-4. **Connect explicitly** with `cmd wifi connect-network` — reliable, survives
-   screen-off. Framework auto-join is unreliable on this driver (see below).
+The warm `con_mode` switch leaves the STA stack alive but **desynced from
+userspace in three independent places**. Each had to be fixed; dropping any one
+leaves Wi-Fi dead.
 
-## mon-off (reliable version)
+### 1. Regulatory / 6 GHz — fixed in the driver
 
-```sh
-#!/system/bin/sh
-# Edit these to your home network (keep the password only in this root-only file):
-SSID="YourSSID"
-SEC="wpa2"            # open | owe | wpa2 | wpa3 | wep
-PASS="YourWifiPassword"
-M=qca_cld3_qca6750
-setenforce 0 2>/dev/null
-echo 0 > /sys/module/$M/parameters/con_mode      # leave monitor in place (no reboot)
-sleep 8
-cmd wifi set-wifi-enabled enabled                # strong enable (svc wifi enable is a no-op here)
-sleep 4
-cmd wifi connect-network "$SSID" "$SEC" "$PASS"  # explicit connect; stable, survives screen-off
-sleep 8
-cmd wifi status | grep -iE "Wifi is|connected to"
+After the warm restart the pdev regulatory is reset to the world domain
+(`country 00`, **no 6 GHz**). `iw reg get` (global) is meaningless here — qcacld
+is **self-managed**, so check `iw phy phy0 reg get`: post-switch it shows no
+6 GHz band. wificond always issues a **6 GHz-colocated** scan
+(`SCAN_FLAGS=0x4408` + 6 GHz freqs); with 6 GHz missing the driver rejects it
+and the scan returns nothing — so the framework never sees the network.
+
+Fix (driver, `apply-reg-reapply.sh`): in the `hdd_driver_mode_change()` wrapper,
+**after** the transition completes (pdev is `Created`), re-apply the country:
+
+```c
+ucfg_reg_set_country(hdd_ctx->pdev, mon_exit_cc);   /* mon_exit_cc default "TW" */
 ```
 
-## Known limitation: no-password auto-join is unreliable
+`hdd_reg_set_country()` can't be used — it short-circuits when the requested CC
+equals the cached `hdd_ctx->reg.alpha2` (which still says the boot country), so
+it no-ops even though the live reg is `00`. Call `ucfg_reg_set_country()`
+directly. Override the country at runtime with
+`echo XX > /sys/module/qca_cld3_qca6750/parameters/mon_exit_cc`.
+Verify: after `mon-off`, `iw phy phy0 reg get` shows `country TW` with the
+`5945-6425` (6 GHz) band back.
 
-Getting the framework to **auto-join** the saved network after a con_mode
-round-trip (so no password in the script) works *sometimes* but not reliably.
-Root cause, confirmed by elimination:
+### 2. HAL driver-state node `/dev/wlan` — fixed in `mon-off`
 
-- The Android **vendor Wi-Fi HAL** (`android.hardware.wifi-service`, closed
-  source) intermittently fails to create the STA iface / enumerate the chip on
-  this driver after the `con_mode` backdoor switch:
-  `HalDevMgr: could not get current chip info` → `createIface: no chip info
-  found` → `Vendor HAL died` → `WifiSelfRecovery: Already restarted wifi 2
-  times in last 1 hour. Disabling wifi`.
-- The con_mode switch is a **driver backdoor the HAL doesn't know about**, so
-  the HAL↔driver state desyncs. The framework's own recovery doesn't fix it.
+The vendor Wi-Fi HAL (`android.hardware.wifi-service`) uses
+`WIFI_DRIVER_STATE_CTRL_PARAM = /dev/wlan` to decide "is the driver loaded?" and
+writes it to load/unload. The node exists at boot but the warm restart does
+**not** recreate it, so `IWifi.start()` fails:
 
-Things that did **not** fix auto-join (all tried and ruled out):
+```
+Failed to access driver state control param ... No such file or directory
+Failed to load WiFi driver -> code 9 (ERROR_NOT_STARTED)
+HalDevMgr: createIface: no chip info found
+```
 
-- `CONFIG_FEATURE_WLAN_EXTSCAN` / scan configs — off in both our build and the
-  default; not the difference.
-- Cold vs warm con_mode — even the **stock** driver (cold-booted in STA) loses
-  auto-join after a `0→4→0` round-trip, so it is the *switch* that desyncs, not
-  our build.
-- `wiphy->interface_modes` — always advertises STATION (not monitor-only).
-- Airplane-mode resync — fixes the stock driver, flaky on ours.
-- WPSS remoteproc SSR (`/sys/class/remoteproc/remoteproc0`) — triggers
-  `__hdd_soc_recovery_reinit` but does not restore the HAL iface reliability.
-- `cmd wifi trigger-recovery` (framework recovery) — still ends `Wifi is
-  disabled`.
-- Raising the self-recovery limit — it is a framework **overlay** resource
-  (`config_wifiMaxNativeFailureSelfRecoveryPerHour`), not runtime-settable.
+Fix (`mon-off`): recreate it **world-writable** — the HAL runs as
+`hal_wifi_default`, not root, and a 644 node gives `Permission denied` ->
+`no chip info`:
 
-Making auto-join reliable would require the closed vendor HAL's expectations
-(or patching it), which is out of scope. **Use the explicit `connect-network`
-exit above.**
+```sh
+echo 1 > /dev/wlan
+chmod 666 /dev/wlan
+```
+
+With this, the HAL starts and reaches `Configured chip in mode 3`.
+
+### 3. system_server's nl80211 state — needs a framework restart
+
+Even after 1 and 2, wificond (embedded in **system_server** on this ROM — there
+is no separate `wificond` process) can't enumerate the interface:
+
+```
+Nl80211Utils: Failed to get response for NL80211_CMD_GET_INTERFACE
+WifiNative: Failed to setup iface in nl80211=wlan0
+WifiClientModeManager: Failed to create ClientInterface. Sit in Idle
+```
+
+`iw dev` dumps `wlan0` fine the entire time, and `ifindex` (pinned to 23),
+`wdev` (0x2) and `wiphy` (0) are all **stable** across the switch — so it is not
+ifindex/wdev/wiphy, and `/proc/net/netlink` shows **no** buffer overflow
+(Drops +1, not a flood). It is system_server's own long-lived wifi/nl80211
+state that goes stale; only restarting that process clears it:
+
+```sh
+stop ; sleep 3 ; start      # adbd survives, so a root script keeps running through it
+```
+
+**This step is fundamental, not laziness.** Proven by elimination: a *clean*
+full driver reload — `rmmod` our qca + `insmod` our qca `con_mode=0` on our
+(unchanged) cfg80211, i.e. a real `wiphy` del+new hotplug, no panic, ABI-coherent
+— **still** leaves system_server stuck (enabled, scans stale, not connected).
+So no driver-side mechanism (warm switch *or* clean reload) re-syncs it; the
+bottleneck is system_server, and a framework restart is the lightest reset
+available on this ROM. Module **swap** to the stock driver can't help either:
+our qca is built against our cfg80211 and mixing it with the stock cfg80211
+panics in `wiphy_new` (ABI mismatch).
+
+### 4. Re-ensure + enable
+
+The monitor session often leaves Wi-Fi disabled in settings, so after the
+framework is back up, re-create the node and force Wi-Fi on:
+
+```sh
+echo 1 > /dev/wlan ; chmod 666 /dev/wlan
+cmd wifi set-wifi-enabled enabled     # `svc wifi enable` is a no-op here
+```
+
+## mon-off (full, password-less)
+
+See the `mon-off` script in this repo. Shape:
+
+```sh
+echo 0 > /sys/module/qca_cld3_qca6750/parameters/con_mode   # 1) leave monitor (driver re-applies reg)
+sleep 8
+echo 1 > /dev/wlan ; chmod 666 /dev/wlan                    # 2) HAL driver-state node (world-writable)
+stop ; sleep 3 ; start                                      # 3) rebuild system_server nl80211/wifi state
+sleep 45
+echo 1 > /dev/wlan ; chmod 666 /dev/wlan                    # 4) re-ensure + force Wi-Fi on
+cmd wifi set-wifi-enabled enabled
+```
+
+No SSID/password anywhere — the saved network auto-joins.
+
+## Cost & scope
+
+- **~40 s** of UI restart (framework comes back and auto-reconnects). Kernel,
+  driver, firmware and any in-flight monitor/injection state are **not**
+  touched — this is not a device reboot.
+- If you prefer no UI restart at all, there is no lighter path on this ROM (see
+  step 3's proof). A fully reboot-free *and* restart-free exit would require a
+  qca built against the **stock cfg80211 ABI** so monitor could swap to the
+  stock STA driver cleanly — and even that wouldn't avoid the system_server
+  restart, since step 3 showed a clean reload doesn't re-sync it. Not worth it.
 
 ## Handy commands
 
@@ -106,6 +168,9 @@ exit above.**
 # confirm monitor really came up (mon's own check can race):
 iw dev | grep -E "Interface|type"; cat /sys/module/qca_cld3_qca6750/parameters/con_mode
 
-# if Wi-Fi ever gets stuck "disabled" after lots of toggling, the self-recovery
-# counter is exhausted — just reboot once to clear it.
+# confirm 6 GHz reg came back after mon-off (self-managed -> use per-phy):
+iw phy phy0 reg get | head
+
+# if Wi-Fi gets stuck "disabled" after lots of toggling, the self-recovery
+# counter is exhausted — reboot once to clear it (time-windowed, ~1 h).
 ```
