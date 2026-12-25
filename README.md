@@ -188,10 +188,14 @@ destroys the `con_mode=4` monitor interface; recovery needs a reboot.
   `0` in place.** `echo 0 > /sys/module/qca_cld3_qca6750/parameters/con_mode`
   triggers `__hdd_driver_mode_change()`, which does a *warm idle* restart
   (`pld_idle_shutdown`/`pld_idle_restart`) and re-opens STA adapters — no
-  subsystem power-down, no reboot. This is what `mon-off` now does. Caveat:
-  framework **auto-join** is unreliable after the switch (closed vendor Wi-Fi
-  HAL desyncs), so `mon-off` connects **explicitly** with `cmd wifi
-  connect-network`. Full write-up + everything that was ruled out:
+  subsystem power-down, no reboot. This is what `mon-off` does.
+  **Password-less auto-join on exit now works** (earlier it was unreliable): the
+  warm switch desyncs three things — 6 GHz regulatory (fixed in the driver,
+  `apply-reg-reapply.sh`), the HAL driver-state node `/dev/wlan` (recreated
+  world-writable in `mon-off`), and system_server's nl80211 state (needs a
+  framework `stop; start`). The driver/firmware/monitor state is never touched
+  and there is no device reboot; only the UI restarts (~40 s), then the saved
+  network auto-joins. Full root-cause chain + everything ruled out:
   [MONITOR-EXIT.md](MONITOR-EXIT.md).
 - Hard reboots here are true SoC resets: no pstore/ramoops, so `dmesg` loses the
   tail before a crash. Debugging used file-persistent tracing + strace instead.
@@ -211,7 +215,8 @@ apply-deauth-param.sh         optional inj_deauth sysfs (targeted deauth, direct
 build-qca6750-monitor.sh      the monitor build line
 monitor-up.sh                 full post-boot monitor bring-up
 mon / mon-off                 enter monitor / leave monitor (no reboot)
-MONITOR-EXIT.md               clean no-reboot exit: how it works + autojoin known-limitation
+apply-reg-reapply.sh          driver patch: re-apply regulatory on con_mode->0 (restores 6GHz)
+MONITOR-EXIT.md               clean no-reboot exit + password-less autojoin: full root-cause chain
 airmon-ng                     airmon-ng shim -> mon
 inj-stress.sh                 injection rate stress test
 ```
