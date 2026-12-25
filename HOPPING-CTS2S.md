@@ -59,34 +59,38 @@ current channel — so a **fixed-channel helper injects fine on every hopped
 channel** (verified: `hcxpcapngtool` shows PMKIDs/EAPOL pairs captured from APs
 on ch 1/4/5/6/11 in one hopping run).
 
-Two independent problems were separated and fixed:
+Two independent pieces, both in one overlay (`apply-inject-hop.sh`):
 
-1. **Monitor channel switch itself** — `sme_send_channel_change_req` on an
-   *up* monitor vdev becomes a CSA-style restart, which also emits CTS2S. Fixed
-   by doing the hop as a fresh **START** instead of an in-place restart: on a
-   retune, `sme_delete_pe_session(MON_DEINIT)` → wait stop → `sme_create_pe_session(MON_INIT)`
-   → the following `sme_send_channel_change_req` runs as a START (like boot).
-   The first set after load (no prior channel) stays a plain start.
-2. **Helper teardown** — removed entirely. `ensure_tx_vdev` now returns success
-   if the helper already exists; it is created once and pinned.
+1. **Pin the helper (the core fix).** `wma_injection_ensure_tx_vdev` returns
+   success if the helper already exists — it is created once and never
+   destroyed/recreated on a channel change. This removes the `VDEV_STOP`/
+   `VDEV_DELETE` that triggered the assert.
+2. **Monitor hop as a fresh START.** `sme_send_channel_change_req` on an *up*
+   monitor vdev becomes a CSA-style restart, which can also emit CTS2S. On a
+   retune (`g_mon_ch_valid` already set), `sme_delete_pe_session(MON_DEINIT)` →
+   wait stop → `sme_create_pe_session(MON_INIT)` makes the following
+   `sme_send_channel_change_req` run as a START, like boot. The first set after
+   load stays a plain start.
+3. **A small atomic gate** (`g_inj_chan_op`) serializes the one-time helper
+   create against a concurrent monitor switch, so the two never do vdev channel
+   ops on the radio at the same instant.
 
-## Patch chain (apply in this order, on top of `apply-inject.sh` + `apply-mon-xmit.sh`)
+## Patch (one overlay, on top of `apply-inject.sh` + `apply-mon-xmit.sh`)
 
-Each is idempotent and anchored, like the other overlays. Run from the qcacld
-source root, then `build-qca6750-monitor.sh`.
+`apply-inject-hop.sh` — idempotent and anchored, like the other overlays. Run
+from the qcacld source root, then `build-qca6750-monitor.sh`. It touches
+`core/wma/src/wma_frame_inject.c`, `core/wma/inc/wma_frame_inject.h` and
+`core/hdd/src/wlan_hdd_cfg80211.c`.
 
-| # | Script | What it does | Role |
-|---|---|---|---|
-| 1 | `apply-inject-chanlock.sh` | Adds an atomic gate `g_inj_chan_op` + `wma_inj_chan_op_acquire/release`, wraps `wma_injection_ensure_tx_vdev` so the helper op and the monitor switch never overlap. | supporting |
-| 2 | `apply-inject-drop-before-switch.sh` | (investigative) drops the helper before the switch. Superseded by #5 — kept because #4/#5 anchor on it. | diagnostic |
-| 3 | `apply-inject-retune-start.sh` | Hop = PE deinit → create → **START**, not CSA restart. Fixes the monitor vdev's own CTS2S. | **fix (switch)** |
-| 4 | `apply-inject-teardown-order.sh` | (investigative) reorders to stop monitor before dropping helper. Proved teardown-while-another-context-exists is the trigger. | diagnostic |
-| 5 | `apply-inject-pin-helper.sh` | **The fix:** `ensure_tx_vdev` never destroys/recreates the helper; `set_mon_ch` never drops it. TX channel via per-frame `mgmt_params.chanfreq`. | **fix (helper)** |
+```
+cd ~/qcacld3-cliffs-inject/wlan/qcacld-3.0
+bash apply-inject-hop.sh
+cd ~/qcacld3-cliffs-inject && bash build-qca6750-monitor.sh
+```
 
-Steps 2 and 4 are dead-ends left in only so the #3/#5 anchors match a clean
-reproduction of the exact tree these were developed on; after #5 the helper is
-never torn down, so their effect is inert. A future consolidation could fold
-1+3+5 into one overlay.
+> The investigation also produced two dead-end overlays (drop-the-helper,
+> reorder-the-teardown) that were later proven inert and folded out; only
+> `apply-inject-hop.sh` ships.
 
 ## Verify
 

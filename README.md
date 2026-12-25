@@ -97,18 +97,14 @@ injection **helper STA vdev being torn down/recreated** on each hop makes the
 single-channel FW emit a CTS2S for the passive monitor context → assert. Fix:
 **pin the helper** (create once, never retune it; per-frame `mgmt_params.chanfreq`
 carries the TX channel) and do the monitor hop as a fresh **START** instead of a
-CSA restart. Full write-up and the patch chain: **[HOPPING-CTS2S.md](HOPPING-CTS2S.md)**.
+CSA restart. Full write-up: **[HOPPING-CTS2S.md](HOPPING-CTS2S.md)**.
 
 | Script | File touched | What it does | Essential? |
 |---|---|---|---|
-| **`apply-inject-pin-helper.sh`** | `wma_frame_inject.c`, `wlan_hdd_cfg80211.c` | **The fix:** helper vdev created once and never torn down on channel change; TX channel via per-frame `chanfreq`. | **YES for hopping** |
-| **`apply-inject-retune-start.sh`** | `wlan_hdd_cfg80211.c` | Monitor hop = PE deinit→create→**START**, not in-place CSA restart (which also CTS2S's). | **YES for hopping** |
-| `apply-inject-chanlock.sh` | `wma_frame_inject.c`, `wlan_hdd_cfg80211.c` | Atomic gate serializing monitor switch vs helper op. | Supporting |
-| `apply-inject-drop-before-switch.sh`, `apply-inject-teardown-order.sh` | `wlan_hdd_cfg80211.c` | Investigative dead-ends; kept only so the fix anchors match. Inert after pin-helper. | Diagnostic |
+| **`apply-inject-hop.sh`** | `wma_frame_inject.c`, `wma_frame_inject.h`, `wlan_hdd_cfg80211.c` | **Pins** the injection helper vdev (never torn down on a channel change; TX channel via per-frame `chanfreq`), does the monitor hop as a fresh **START** not a CSA restart, and adds an atomic gate serializing the one-time helper create vs the switch. | **YES for hopping** |
 
-Apply order on top of `apply-inject.sh` + `apply-mon-xmit.sh`: chanlock →
-drop-before-switch → retune-start → teardown-order → pin-helper. See
-[HOPPING-CTS2S.md](HOPPING-CTS2S.md) for why.
+Apply on top of `apply-inject.sh` + `apply-mon-xmit.sh`, then
+`build-qca6750-monitor.sh`. See [HOPPING-CTS2S.md](HOPPING-CTS2S.md).
 
 ---
 
