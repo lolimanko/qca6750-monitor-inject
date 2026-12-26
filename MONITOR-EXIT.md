@@ -1,5 +1,15 @@
 # Entering and exiting monitor mode cleanly (qca6750 internal Wi-Fi)
 
+> **Why the exit needs a framework restart:** see
+> [WIFICOND-CHANNEL-CACHE.md](WIFICOND-CHANNEL-CACHE.md). Short version: on this
+> ROM wificond runs inside `system_server` and caches an empty channel list it
+> reads mid-switch, then never re-reads it — so the monitor→STA exit can only be
+> fixed by restarting `system_server`. The driver is healthy throughout
+> (`iw dev wlan0 scan` works); `country 00` and `reg component is NULL` are red
+> herrings. A driver-side `NL80211_CMD_REG_CHANGE` fix was tried and does **not**
+> work (wificond ignores it); a full driver reload is impossible (SoC remove
+> reboots the chip).
+
 This driver runs the internal **qca6750** (POCO F6 / Redmi Turbo 3, SM8635) in
 `con_mode=4` (global monitor) with packet injection, so `wifite`/`aireplay`
 work on the built-in chip. This document is about getting **in and out of

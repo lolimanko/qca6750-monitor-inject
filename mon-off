@@ -1,57 +1,81 @@
 #!/system/bin/sh
 # mon-off — exit MONITOR -> password-less auto-reconnect to the saved Wi-Fi.
-# No full device reboot, no module reload (so no cfg80211-ABI panic), no password.
-# Kernel, driver and all monitor/injection state are preserved; only the Android
-# framework (UI/apps) restarts (~40s).
+# No full device reboot, no module reload (rmmod/SoC-remove reboots this chip),
+# no password. Kernel, driver and all monitor/injection state are preserved;
+# only the Android framework (system_server) restarts (~5-10s UI blank).
 #
-# Why each step (all are required; dropping any one leaves Wi-Fi dead):
+# Why the framework restart is required (see WIFICOND-CHANNEL-CACHE.md for the
+# full investigation):
+#   On this ROM wificond runs *inside* system_server. The con_mode monitor->STA
+#   switch makes the wiphy momentarily report zero channels; wificond reads the
+#   channel list in that window, caches "zero channels", and never re-reads it
+#   (not on iface re-setup, not on a cfg80211 reg-change event). The driver then
+#   repopulates the channels (iw dev wlan0 scan works, iw phy shows them), but
+#   wificond keeps serving its empty cache -> "Got zero length for all channel
+#   lists" -> every scan fails -> no association. The ONLY way to make wificond
+#   re-read the wiphy is to restart system_server. Nothing lighter works:
+#   svc wifi disable/enable, killing wificond (it's in system_server), and a
+#   driver-side REG_CHANGE were all tried and do not refresh the cache.
 #
-#   1) con_mode 4->0 : warm-restart out of monitor back to STA mode. Our driver
-#        build re-applies the regulatory country in the mode-change hook so the
-#        6GHz channel list is rebuilt -- warm-restart otherwise leaves reg reset
-#        (no 6GHz) and wificond's 6GHz-aware scan is rejected (ENOENT).
-#
-#   2) /dev/wlan = "1", mode 666 : WIFI_DRIVER_STATE_CTRL_PARAM. The vendor Wi-Fi
-#        HAL reads this node to decide "is the driver loaded?" and WRITES it to
-#        load/unload. It exists at boot but warm-restart doesn't recreate it, so
-#        the HAL's IWifi.start() fails ("Failed to access driver state control
-#        param" -> code 9). It MUST be world-writable (666): the HAL runs as
-#        hal_wifi_default, not root, and a 644 node gives "Permission denied"
-#        -> "no chip info found".
-#
-#   3) stop; start : restart the Android framework. The nl80211 socket wificond
-#        uses (embedded in system_server on this ROM) desyncs across the
-#        warm-restart and can no longer enumerate wlan0
-#        (NL80211_CMD_GET_INTERFACE returns nothing though `iw dev` sees wlan0).
-#        A framework restart rebuilds that socket.
-#
-#   4) re-ensure /dev/wlan + set-wifi-enabled : the monitor session often leaves
-#        Wi-Fi disabled in settings, so force it back on after the framework is up.
+# Steps:
+#   1) stop capture tools, release wlan0
+#   2) con_mode 4->0  : warm-restart out of monitor back to STA (no reboot)
+#   3) svc wifi enable : make sure Wi-Fi is on before the framework restart
+#   4) restart system_server : rebuilds wificond -> it re-reads the (now
+#      populated) channel list -> scans work -> auto-reconnect
+#   5) re-ensure Wi-Fi on + set country
 #
 # Run as root:  su -c 'sh /data/local/tmp/mon-off'
 # NOTE: adbd survives the framework restart, so this script keeps running through it.
+#
+# Requires a driver built with WLAN_CTRL_NAME (real /dev/wlan node) so the vendor
+# Wi-Fi HAL's driver-state handshake works. Confirm after load: `ls /dev/wlan`.
 
 M=qca_cld3_qca6750
+PARAM=/sys/module/$M/parameters/con_mode
+CC=TW   # country code; change per region
 setenforce 0 2>/dev/null
 
-# 1) leave monitor (survivable warm-restart; driver re-applies regulatory)
-echo 0 > /sys/module/$M/parameters/con_mode
-sleep 8
+echo "[mon-off] 1/5 releasing wlan0 (stopping capture tools)..."
+for p in hcxdumptool hcxpcapngtool wifite airodump-ng aireplay-ng tcpdump tshark; do
+	pkill -x "$p" 2>/dev/null
+	kill $(pidof "$p" 2>/dev/null) 2>/dev/null
+done
+ip link set wlan0 down 2>/dev/null
 
-# 2) recreate the HAL's driver-state control node, world-writable
-echo 1 > /dev/wlan
-chmod 666 /dev/wlan
+[ -e "$PARAM" ] || { echo "[mon-off] ERROR: $PARAM missing, module not $M?"; exit 1; }
 
-# 3) rebuild system_server's stale nl80211 socket via a framework restart
-echo "[mon-off] restarting framework (UI blanks ~40s, then Wi-Fi reconnects)..."
-stop
+echo "[mon-off] 2/5 con_mode -> 0 (warm-restart to STA)..."
+echo 0 > "$PARAM"
 sleep 3
-start
 
-# 4) wait for the framework, re-ensure the node, force Wi-Fi on
-sleep 45
-echo 1 > /dev/wlan
-chmod 666 /dev/wlan
-cmd wifi set-wifi-enabled enabled
-sleep 10
-cmd wifi status | grep -iE "Wifi is|connected to"
+echo "[mon-off] 3/5 ensure Wi-Fi enabled before framework restart..."
+svc wifi enable 2>/dev/null
+sleep 2
+
+echo "[mon-off] 4/5 restart system_server (rebuilds wificond -> re-reads channels; UI blanks ~5-10s)..."
+setprop ctl.restart zygote
+# wait for the framework to come back
+i=0
+while [ $i -lt 40 ]; do
+	sleep 1
+	if cmd wifi status >/dev/null 2>&1; then
+		sleep 3
+		break
+	fi
+	i=$((i+1))
+done
+echo "[mon-off]     framework back after ~${i}s"
+
+echo "[mon-off] 5/5 ensure Wi-Fi on + country ($CC)..."
+svc wifi enable 2>/dev/null
+sleep 3
+cmd wifi force-country-code enabled "$CC" 2>/dev/null
+sleep 2
+
+echo "[mon-off] ---- state ----"
+iw dev 2>/dev/null | grep -E "Interface wlan0|type " | sed 's/^/  /'
+echo "  /dev/wlan = $(ls /dev/wlan 2>&1)"
+echo "  link      = $(iw dev wlan0 link 2>/dev/null | head -1)"
+cmd wifi status 2>/dev/null | grep -iE "Wifi is|connected to" | sed 's/^/  /'
+echo "[mon-off] done. If it doesn't auto-join, toggle Wi-Fi off/on in Settings once."
