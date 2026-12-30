@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# mon-off-conmode.sh — return MONITOR -> normal STA wifi via the runtime con_mode
+# mon-off — return MONITOR -> normal STA wifi via the runtime con_mode
 # switch. No rmmod, and crucially NO zygote restart.
 #
 # WHY no zygote (unlike the old rmmod-based mon-off):

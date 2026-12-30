@@ -9,9 +9,9 @@ and the investigation that got there.
 1. **Once per boot**, load the custom driver in STA mode replacing stock
    (`wifi-custom-load.sh`): full stack swap (cfg80211 + mac80211 + qca) plus a
    single `setprop ctl.restart zygote`. This is the *only* zygote restart.
-2. **Enter monitor** (`mon-conmode.sh [ch]`): `echo 4 > …/parameters/con_mode`,
+2. **Enter monitor** (`mon [ch]`): `echo 4 > …/parameters/con_mode`,
    then `ip link set wlan0 up`, then set the channel. No rmmod, no zygote.
-3. **Return to STA** (`mon-off-conmode.sh`): `echo 0 > …/parameters/con_mode`,
+3. **Return to STA** (`mon-off`): `echo 0 > …/parameters/con_mode`,
    then re-enable wifi. No rmmod, **no zygote** — reconnects on its own.
 
 The custom `con_mode` param is writable (0644) and its handler

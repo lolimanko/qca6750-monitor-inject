@@ -46,13 +46,23 @@ Q=~/qcacld3-97c-aligned/modules/qcom/opensource/wlan/qcacld-3.0
 
 ## Runtime
 
+Load once per boot, then switch monitor ↔ STA with **no rmmod and no zygote** via
+the runtime `con_mode` switch (full write-up: **`MONITOR-NOZYGOTE.md`**):
+
 ```sh
-mon                         # load con_mode=4 monitor; also: echo enabled > WPSS recovery
-iw dev wlan0 set channel 6  # retune works (carrier-on patch)
+./wifi-custom-load.sh       # once per boot: load the custom driver as STA
+                            # (full cfg80211+mac80211+qca swap + ONE zygote)
+./mon 6                     # enter monitor+injection on ch6 — no rmmod, no zygote
 # injection source MAC (addr2+addr3 of the inj_fire broadcast deauth):
 echo -n d0:21:f9:d8:6b:48 > /sys/module/qca_cld3_qca6750/parameters/inj_src
-echo 1 > /sys/module/qca_cld3_qca6750/parameters/inj_fire   # fire 32 broadcast deauth
+echo 1 > /sys/module/qca_cld3_qca6750/parameters/inj_fire   # fire broadcast deauth
+./mon-off                   # back to normal STA wifi, reconnects — no rmmod, NO zygote
 ```
+
+`mon` requires the custom driver already loaded (`wifi-custom-load.sh`) and the
+`apply-inject-moninit-97c.sh` overlay in the build (so injection initializes on
+the con_mode monitor-open path). The custom `cfg80211.ko` is required for the
+load — the stock one fails probe `-5` (see `MONITOR-NOZYGOTE.md`).
 
 Handshake capture (all on the internal chip, no external adapter):
 
@@ -67,26 +77,8 @@ hcxpcapngtool -o /tmp/hs.hc22000 /tmp/hs.pcapng
 
 Confirmed end-to-end: monitor RX + spoofed-BSSID broadcast deauth injection +
 4-way-handshake capture → valid `WPA*02` hashes, verified over the air by a
-second monitor device.
-
-## No-zygote monitor ↔ STA switching (recommended runtime)
-
-The `mon` above `rmmod`s cfg80211, which forces a `zygote` restart to recover
-wifi afterward. The runtime **`con_mode`** switch avoids that entirely — it keeps
-the cfg80211 wiphy alive, so returning to STA needs no rmmod and no zygote. Full
-write-up and the investigation are in **`MONITOR-NOZYGOTE.md`**.
-
-```sh
-./wifi-custom-load.sh        # once per boot: load custom STA (full stack swap + ONE zygote)
-./mon-conmode.sh 6           # monitor+injection on ch6   — no rmmod, no zygote
-#   … capture / inject on wlan0 exactly as above …
-./mon-off-conmode.sh         # back to STA, reconnects    — no rmmod, NO zygote
-```
-
-Requires `apply-inject-moninit-97c.sh` in the build (so injection initializes on
-the con_mode monitor-open path). Verified: single `phy#` across the whole cycle,
-hundreds of RX frames, `inj_fire` rc=0 with `wma_send_injection_frame_to_fw`
-firing, and STA reconnecting to the AP with no zygote.
+second monitor device. The whole monitor↔STA cycle keeps a single `phy#` alive,
+so wifi reconnects with no zygote restart.
 
 ## The fixes and why
 
@@ -124,33 +116,25 @@ inject-during-retune race. `pin-helper` + `serialize` together eliminate it —
 the inject+hop stress that previously rebooted the device now runs with uptime
 continuous.
 
-## rmmod / mon-off without a kernel reboot
+## Background: the old rmmod mon-off (superseded by the `con_mode` switch)
 
-Removing the **monitor** driver reboots the device; removing the STA driver does
-not (that is why `mon` can rmmod+insmod the STA module freely). Why:
+Before the `con_mode` switch, mon-off reloaded the module and had to restart
+`zygote`. That path is gone; the findings that drove it, still true:
 
 1. WPSS remoteproc **recovery is disabled** by default
    (`/sys/class/remoteproc/remoteproc0` = `9bb00000.remoteproc-wpss`), so a
    subsystem dip escalates to a device crash. `echo enabled > .../recovery`
-   makes it recover instead.
-2. A **bare `rmmod` and leave** still reboots a few seconds later — not a kernel
-   panic (pstore is empty) but the **Android wifi stack thrashing on a vanished
-   driver** (`WificondScannerImpl: Failed to start scan`, wifi state stays
-   enabled). Re-inserting the driver immediately avoids it.
-3. Back to STA, **wificond (inside system_server) caches an empty channel list**
-   and can't associate until system_server is restarted
-   (see `../WIFICOND-CHANNEL-CACHE.md`).
+   makes it recover instead. (The scripts still set this, harmlessly.)
+2. A **bare `rmmod` and leave** reboots a few seconds later — not a kernel panic
+   (pstore empty) but the **Android wifi stack thrashing on a vanished driver**.
+3. After an rmmod that destroys the cfg80211 wiphy, **wificond (compiled into
+   system_server on this ROM) holds a stale netlink/wiphy binding** and every
+   scan fails `-1` until system_server is restarted. This — *not* an "empty
+   channel list"; the new wiphy actually re-advertises every channel, and a
+   fresh `iw scan` works — is why the old mon-off needed `setprop ctl.restart
+   zygote`. The `con_mode` switch never tears the wiphy down, so it needs no
+   zygote. Full analysis: **`MONITOR-NOZYGOTE.md`**.
 
-So:
-
-- `reload.sh` — hot-reload the **monitor** driver with no kernel reboot
-  (recovery enabled + immediate re-insmod). Use it to swap in a freshly built
-  `.ko` without rebooting the phone.
-- `mon-off-noreboot.sh` — monitor → normal STA wifi with no **kernel** reboot:
-  recovery enabled → rmmod → `insmod con_mode=0` → `setprop ctl.restart zygote`
-  (a userspace soft restart; uptime stays continuous) so wificond re-reads the
-  channel list. A/B confirmed: **without** the zygote restart the STA comes up
-  but never associates; **with** it the device reconnects to the AP. uptime is
-  continuous in both (no kernel reboot).
-- `rmmodcap.sh` — the diagnostic used to catch the delayed reboot trigger
-  (streams `/dev/kmsg` + `logcat` with frequent `sync`).
+Still-useful diagnostics in this folder: `reload.sh` (hot-reload a freshly built
+**monitor** `.ko` with no kernel reboot) and `rmmodcap.sh` (stream `/dev/kmsg` +
+`logcat` with frequent `sync` to catch the delayed reboot trigger).
