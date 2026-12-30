@@ -11,6 +11,16 @@ single missing TX handler (see *Root cause* below).
 
 ---
 
+> **Firmware-aligned build (path C):** see [`97c-aligned/`](97c-aligned/). It
+> builds the host from the device's own vendor qcacld (**5.2.1.97C**) to match
+> the on-device firmware, which removes the 152V WMI/HTT skew and the hopping
+> cts2s assert. That folder also carries this project's hardening: helper-vdev
+> pinning + inject/channel-change serialization (fixes the heavy-session RX
+> stall/reboot), spoofed-BSSID broadcast-deauth handshake capture, and
+> no-kernel-reboot driver reload / `mon-off`. Read `97c-aligned/README.md`.
+
+---
+
 ## Device / environment
 
 | | |
