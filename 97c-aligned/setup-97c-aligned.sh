@@ -62,9 +62,10 @@ echo "   在你放 overlay 腳本(含 files/ 目錄)的目錄執行,先套注入
 echo "     bash apply-inject.sh \"$QCACLD\""
 echo "   其餘 overlay 照你原本順序、同樣帶這個路徑:"
 echo "     bash apply-mon-xmit.sh \"$QCACLD\""
-echo "     bash apply-setmonch-noop.sh \"$QCACLD\""
-echo "     bash apply-ratelimit.sh \"$QCACLD\"        # (預設 throttle off,可選)"
-echo "   以及你要的 WLAN_CTRL_NAME / reg-reapply / hopping 等 overlay 同法帶路徑。"
+echo "   再套 97C overlay(完整順序見 97c-aligned/README.md 的 Build 區塊):"
+echo "     fix-inject-kbuild.sh / apply-setmonch-97c.sh / apply-inject-srcmac-diag.sh /"
+echo "     apply-inject-srcmac-fix.sh / apply-inject-pin-helper-97c.sh /"
+echo "     apply-inject-serialize-97c.sh / apply-inject-prestop-wire-97c.sh / apply-inject-moninit-97c.sh"
 echo
 echo "3) build(腳本第 4 步的 icnss direct-link stub 在 97C 會 no-op,無害):"
 echo "     ./build-qca6750-monitor.sh"
