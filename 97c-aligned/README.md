@@ -35,6 +35,7 @@ Q=~/qcacld3-97c-aligned/modules/qcom/opensource/wlan/qcacld-3.0
 ./apply-inject-pin-helper-97c.sh "$Q"  # pin helper vdev (never destroy on channel change)
 ./apply-inject-serialize-97c.sh  "$Q"  # pause inject during a monitor retune (RX-stall fix)
 ./apply-inject-prestop-wire-97c.sh "$Q"# destroy helper vdev before unload (clean teardown)
+./apply-inject-moninit-97c.sh    "$Q"  # init injection on EVERY monitor-open (enables injection on the runtime con_mode path — see MONITOR-NOZYGOTE.md)
 # 4. build (build-qca6750-monitor.sh also needs, vs 152V):
 #      - an empty qcom/opensource/dataipa/config/dataipa_vendor.h stub (IPA off, force-included)
 #      - CONFIG_QCA_WIFI_FTM_NL80211 := n in the generated defconfig
@@ -67,6 +68,25 @@ hcxpcapngtool -o /tmp/hs.hc22000 /tmp/hs.pcapng
 Confirmed end-to-end: monitor RX + spoofed-BSSID broadcast deauth injection +
 4-way-handshake capture → valid `WPA*02` hashes, verified over the air by a
 second monitor device.
+
+## No-zygote monitor ↔ STA switching (recommended runtime)
+
+The `mon` above `rmmod`s cfg80211, which forces a `zygote` restart to recover
+wifi afterward. The runtime **`con_mode`** switch avoids that entirely — it keeps
+the cfg80211 wiphy alive, so returning to STA needs no rmmod and no zygote. Full
+write-up and the investigation are in **`MONITOR-NOZYGOTE.md`**.
+
+```sh
+./wifi-custom-load.sh        # once per boot: load custom STA (full stack swap + ONE zygote)
+./mon-conmode.sh 6           # monitor+injection on ch6   — no rmmod, no zygote
+#   … capture / inject on wlan0 exactly as above …
+./mon-off-conmode.sh         # back to STA, reconnects    — no rmmod, NO zygote
+```
+
+Requires `apply-inject-moninit-97c.sh` in the build (so injection initializes on
+the con_mode monitor-open path). Verified: single `phy#` across the whole cycle,
+hundreds of RX frames, `inj_fire` rc=0 with `wma_send_injection_frame_to_fw`
+firing, and STA reconnecting to the AP with no zygote.
 
 ## The fixes and why
 
