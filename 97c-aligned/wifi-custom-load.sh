@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # wifi-custom-load.sh — ONE-TIME per boot: load the custom qca6750 .ko in STA
 # mode, replacing the stock driver. After this, switch monitor<->STA with
-# mon-conmode.sh / mon-off-conmode.sh, which need NO rmmod and NO zygote.
+# mon / mon-off, which need NO rmmod and NO zygote.
 #
 # WHY the full stack swap (cfg80211 + mac80211) here:
 #   Coming from the STOCK driver, inserting only qca_cld3_qca6750.ko against the
@@ -45,4 +45,4 @@ sleep 13
 cmd wifi set-wifi-enabled enabled 2>/dev/null
 sleep 8
 echo "[load] $(cmd wifi status 2>/dev/null | grep -i 'connected to' | head -1 || echo 'STA up (associate from your wifi UI)')"
-echo "[load] done. Now: mon-conmode.sh [ch]  /  mon-off-conmode.sh  (no zygote)"
+echo "[load] done. Now: mon [ch]  /  mon-off  (no zygote)"

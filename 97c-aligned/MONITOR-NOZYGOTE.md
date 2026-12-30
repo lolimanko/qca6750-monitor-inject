@@ -9,9 +9,9 @@ and the investigation that got there.
 1. **Once per boot**, load the custom driver in STA mode replacing stock
    (`wifi-custom-load.sh`): full stack swap (cfg80211 + mac80211 + qca) plus a
    single `setprop ctl.restart zygote`. This is the *only* zygote restart.
-2. **Enter monitor** (`mon-conmode.sh [ch]`): `echo 4 > …/parameters/con_mode`,
+2. **Enter monitor** (`mon [ch]`): `echo 4 > …/parameters/con_mode`,
    then `ip link set wlan0 up`, then set the channel. No rmmod, no zygote.
-3. **Return to STA** (`mon-off-conmode.sh`): `echo 0 > …/parameters/con_mode`,
+3. **Return to STA** (`mon-off`): `echo 0 > …/parameters/con_mode`,
    then re-enable wifi. No rmmod, **no zygote** — reconnects on its own.
 
 The custom `con_mode` param is writable (0644) and its handler
@@ -96,6 +96,11 @@ Confirmed round trip (single phy the whole time):
    disable framework wifi before the swap, or `hdd_inform_wifi_on` races the
    load and probe fails. (A custom → custom reload does not need the cfg80211
    swap, which is why mid-session reloads worked but a post-reboot load didn't.)
+   The custom `cfg80211.ko` is genuinely required here, not just a reload:
+   reloading the STOCK cfg80211 (`/vendor_dlkm/lib/modules/cfg80211.ko`) and
+   then inserting the custom qca still probes -5. The custom cfg80211 is a
+   different build (1829440 vs stock 1844392 bytes). FW alignment (97C) does not
+   change this — cfg80211 is a separate layer from the qca_cld3↔FW host version.
 
 ## Build / apply
 
